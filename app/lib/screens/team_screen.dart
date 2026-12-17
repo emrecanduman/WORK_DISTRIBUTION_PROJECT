@@ -267,8 +267,17 @@ class _TeamScreenState extends State<TeamScreen> {
                       const SizedBox(height: 8),
                       ElevatedButton(
                         onPressed: () async {
-                          await widget.api.reactivateUser(_reactivateUserId!);
-                          await _loadAdminData();
+                          try {
+                            await widget.api.reactivateUser(_reactivateUserId!);
+                            await _loadAdminData();
+                          } on ApiException catch (e) {
+                            if (mounted) {
+                              setState(() {
+                                _feedback = e.message;
+                                _isError = true;
+                              });
+                            }
+                          }
                         },
                         child: const Text('Hesabı yeniden aç'),
                       ),
@@ -297,16 +306,34 @@ class _TeamScreenState extends State<TeamScreen> {
                               else if (u.aktifMi)
                                 OutlinedButton(
                                   onPressed: () async {
-                                    await widget.api.deactivateUser(u.id);
-                                    await _loadAdminData();
+                                    try {
+                                      await widget.api.deactivateUser(u.id);
+                                      await _loadAdminData();
+                                    } on ApiException catch (e) {
+                                      if (mounted) {
+                                        setState(() {
+                                          _feedback = e.message;
+                                          _isError = true;
+                                        });
+                                      }
+                                    }
                                   },
                                   child: const Text('Pasife al'),
                                 )
                               else
                                 ElevatedButton(
                                   onPressed: () async {
-                                    await widget.api.reactivateUser(u.id);
-                                    await _loadAdminData();
+                                    try {
+                                      await widget.api.reactivateUser(u.id);
+                                      await _loadAdminData();
+                                    } on ApiException catch (e) {
+                                      if (mounted) {
+                                        setState(() {
+                                          _feedback = e.message;
+                                          _isError = true;
+                                        });
+                                      }
+                                    }
                                   },
                                   child: const Text('Hesabı yeniden aç'),
                                 ),
@@ -328,8 +355,23 @@ class _TeamScreenState extends State<TeamScreen> {
                           trailing: (inv.durum == 'Bekliyor' || inv.durum == 'Gonderilemedi')
                               ? OutlinedButton(
                                   onPressed: () async {
-                                    await widget.api.resendInvite(inv.id);
-                                    await _loadAdminData();
+                                    try {
+                                      final res = await widget.api.resendInvite(inv.id);
+                                      await _loadAdminData();
+                                      if (mounted) {
+                                        setState(() {
+                                          _feedback = (res['message'] ?? 'Davet tekrar gönderildi.') as String;
+                                          _isError = res['durum'] == 'Gonderilemedi';
+                                        });
+                                      }
+                                    } on ApiException catch (e) {
+                                      if (mounted) {
+                                        setState(() {
+                                          _feedback = e.message;
+                                          _isError = true;
+                                        });
+                                      }
+                                    }
                                   },
                                   child: const Text('Tekrar Gönder'),
                                 )

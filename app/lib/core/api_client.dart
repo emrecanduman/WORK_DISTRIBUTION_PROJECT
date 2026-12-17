@@ -28,13 +28,14 @@ class ApiException implements Exception {
 }
 
 class ApiClient {
-  ApiClient({String? baseUrl, http.Client? httpClient})
+  ApiClient({String? baseUrl, http.Client? httpClient, this.onUnauthorized})
       : baseUrl = baseUrl ?? _defaultBaseUrl(),
         _http = httpClient ?? http.Client();
 
   final String baseUrl;
   final http.Client _http;
   String? token;
+  VoidCallback? onUnauthorized;
 
   static String _defaultBaseUrl() {
     const defined = String.fromEnvironment('API_BASE_URL');
@@ -77,16 +78,16 @@ class ApiClient {
       final encoded = body != null ? jsonEncode(body) : null;
       switch (method) {
         case 'GET':
-          resp = await _http.get(uri, headers: headers);
+          resp = await _http.get(uri, headers: headers).timeout(const Duration(seconds: 15));
           break;
         case 'POST':
-          resp = await _http.post(uri, headers: headers, body: encoded);
+          resp = await _http.post(uri, headers: headers, body: encoded).timeout(const Duration(seconds: 15));
           break;
         case 'PATCH':
-          resp = await _http.patch(uri, headers: headers, body: encoded);
+          resp = await _http.patch(uri, headers: headers, body: encoded).timeout(const Duration(seconds: 15));
           break;
         case 'DELETE':
-          resp = await _http.delete(uri, headers: headers, body: encoded);
+          resp = await _http.delete(uri, headers: headers, body: encoded).timeout(const Duration(seconds: 15));
           break;
         default:
           throw UnsupportedError('Unsupported method $method');
@@ -104,15 +105,21 @@ class ApiClient {
 
     Map<String, dynamic> decoded = {};
     if (resp.bodyBytes.isNotEmpty) {
-      final text = utf8.decode(resp.bodyBytes);
-      final parsed = jsonDecode(text);
-      if (parsed is Map<String, dynamic>) {
-        decoded = parsed;
-      }
+      final text = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      try {
+        final parsed = jsonDecode(text);
+        if (parsed is Map<String, dynamic>) {
+          decoded = parsed;
+        }
+      } catch (_) {}
     }
 
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return decoded;
+    }
+
+    if (auth && (resp.statusCode == 401 || decoded['code'] == 'ACCOUNT_INACTIVE')) {
+      onUnauthorized?.call();
     }
 
     throw ApiException(
@@ -224,6 +231,10 @@ class ApiClient {
       '/profile/change-password',
       body: {'mevcut_parola': mevcutParola, 'yeni_parola': yeniParola},
     );
+    final newToken = data['access_token'];
+    if (newToken is String && newToken.isNotEmpty) {
+      token = newToken;
+    }
     return (data['message'] ?? 'Şifreniz güncellendi.') as String;
   }
 

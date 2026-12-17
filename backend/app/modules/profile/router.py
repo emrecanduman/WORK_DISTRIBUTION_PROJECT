@@ -6,13 +6,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.db import get_rls_conn
 from app.deps import CurrentUser, get_current_user
 from app.errors import AppError
-from app.security import hash_password, validate_password_strength, verify_password
+from app.modules.realtime.hub import hub
+from app.security import (
+    create_access_token,
+    hash_password,
+    validate_password_strength,
+    verify_password,
+)
 
 router = APIRouter(prefix="/profile", tags=["profile"])
 
 
 class ProfileUpdateRequest(BaseModel):
-    model_config = ConfigDict(extra="allow")
+    model_config = ConfigDict(extra="forbid")
     ad_soyad: str | None = Field(default=None, min_length=1, max_length=120)
     telefon: str | None = Field(default=None, max_length=30)
     atama_bildirimi_acik: bool | None = None
@@ -53,6 +59,14 @@ async def update_profile(
         )
 
     new_ad = body.ad_soyad.strip() if body.ad_soyad is not None else user.ad_soyad
+    if not new_ad:
+        raise AppError(
+            status_code=400,
+            message="Ad soyad alanı boş bırakılamaz.",
+            reason="Ad soyad yalnızca boşluklardan oluşamaz.",
+            action="Geçerli bir ad soyad girin.",
+            code="NAME_REQUIRED",
+        )
     new_tel = body.telefon if body.telefon is not None else user.telefon
     new_atama = body.atama_bildirimi_acik if body.atama_bildirimi_acik is not None else user.atama_bildirimi_acik
     new_teslim = body.teslim_bildirimi_acik if body.teslim_bildirimi_acik is not None else user.teslim_bildirimi_acik
@@ -90,9 +104,9 @@ async def change_password(
 ) -> dict:
     validate_password_strength(body.yeni_parola)
     async with get_rls_conn(user.id, user.rol) as conn:
-        cur = await conn.execute("SELECT parola_ozeti FROM kullanici WHERE id = %s::uuid", (user.id,))
+        cur = await conn.execute("SELECT fn_auth_get_own_password_hash() AS parola_ozeti")
         row = await cur.fetchone()
-        if not row or not verify_password(body.mevcut_parola, row["parola_ozeti"]):
+        if not row or not row["parola_ozeti"] or not verify_password(body.mevcut_parola, row["parola_ozeti"]):
             raise AppError(
                 status_code=401,
                 message="Mevcut şifreniz hatalı.",
@@ -101,8 +115,14 @@ async def change_password(
                 code="INVALID_CURRENT_PASSWORD",
             )
         new_hash = hash_password(body.yeni_parola)
-        await conn.execute(
-            "UPDATE kullanici SET parola_ozeti = %s WHERE id = %s::uuid",
-            (new_hash, user.id),
-        )
-    return {"message": "Şifreniz başarıyla güncellendi."}
+        vcur = await conn.execute("SELECT fn_auth_change_password(%s) AS new_ver", (new_hash,))
+        vrow = await vcur.fetchone()
+        new_ver = int(vrow["new_ver"])
+
+    await hub.disconnect_user(user.id, code=4001)
+    new_token = create_access_token(user.id, user.rol, new_ver)
+    return {
+        "message": "Şifreniz başarıyla güncellendi.",
+        "access_token": new_token,
+        "token_type": "bearer",
+    }

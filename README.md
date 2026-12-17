@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # GörevAkış — AhsaTech Kurum İçi Proje ve Görev Yönetimi Sistemi
 
 **BZ 313 Ekip 9 — %100 Kurum İçi (Self-Hosted) Modüler Monolit & Flutter Web/Mobile**
@@ -28,7 +27,7 @@ GörevAkış; AhsaTech'in tüm proje, görev kartı, alt görev, yorum, bildirim
 ```powershell
 Copy-Item infra\.env.example infra\.env
 ```
-*(Üretim/kurum içi sunucuda `infra/.env` içindeki `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, `NOTES_ENC_KEY` ve `JWT_SECRET` değerlerini güçlü anahtarlarla değiştirin. `.env` asla git'e eklenmez.)*
+*(Zorunlu: Sistem varsayılan gizli anahtar olmadan açılmaz. `infra/.env` içindeki `POSTGRES_PASSWORD`, `APP_DB_PASSWORD`, `NOTES_ENC_KEY` ve `JWT_SECRET` değerlerini `CHANGE_ME` içermeyen güçlü anahtarlarla değiştirin. `.env` asla git'e eklenmez.)*
 
 ### Adım 2 — 4 Servisi Tek Komutla Ayağa Kaldırın
 ```powershell
@@ -99,6 +98,3 @@ docker compose -f infra/docker-compose.yml exec -T db sh /scripts/backup.sh
 # Yedekten geri yukleme ve 9 tablo dogrulamasi
 docker compose -f infra/docker-compose.yml exec -T db sh /scripts/restore.sh /backups/<yedek_dosyasi>.sql.gz [hedef_db]
 ```
-=======
-WORK DISTRIBUTION PROJECT
->>>>>>> origin/main

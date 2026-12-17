@@ -4,6 +4,17 @@ import os
 from dataclasses import dataclass
 
 
+def _require_env(name: str, *, min_len: int = 1) -> str:
+    val = os.environ.get(name, "").strip()
+    if not val:
+        raise RuntimeError(f"Zorunlu ortam değişkeni tanımlı değil: {name}")
+    if "CHANGE_ME" in val.upper():
+        raise RuntimeError(f"Ortam değişkeni varsayılan yer tutucu içeremez: {name}")
+    if len(val) < min_len:
+        raise RuntimeError(f"Ortam değişkeni en az {min_len} karakter olmalıdır: {name}")
+    return val
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
@@ -21,18 +32,9 @@ class Settings:
 
 def load_settings() -> Settings:
     return Settings(
-        database_url=os.environ.get(
-            "DATABASE_URL",
-            "postgresql://gorevakis_app:gorevakis_app_dev_2026@db:5432/gorevakis",
-        ),
-        notes_enc_key=os.environ.get(
-            "NOTES_ENC_KEY",
-            "ahsatech_dev_notes_key_2026_32bytes",
-        ),
-        jwt_secret=os.environ.get(
-            "JWT_SECRET",
-            "ahsatech_dev_jwt_secret_change_in_production_2026_64chars",
-        ),
+        database_url=_require_env("DATABASE_URL"),
+        notes_enc_key=_require_env("NOTES_ENC_KEY", min_len=16),
+        jwt_secret=_require_env("JWT_SECRET", min_len=32),
         jwt_algorithm="HS256",
         session_idle_timeout_minutes=int(os.environ.get("SESSION_IDLE_TIMEOUT_MINUTES", "30")),
         login_max_attempts=int(os.environ.get("LOGIN_MAX_ATTEMPTS", "5")),

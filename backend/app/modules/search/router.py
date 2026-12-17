@@ -33,7 +33,8 @@ async def search(
             code="INVALID_SEARCH_SCOPE",
         )
 
-    pattern = f"%{term}%"
+    escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    pattern = f"%{escaped}%"
     cards_res: list[dict] = []
     projects_res: list[dict] = []
 
@@ -48,7 +49,7 @@ async def search(
                     JOIN proje p ON p.id = gk.proje_id
                     LEFT JOIN kullanici k ON k.id = gk.sorumlu_id
                     WHERE (gk.arsivlendi_mi = TRUE OR p.arsivlendi_mi = TRUE)
-                      AND (gk.baslik ILIKE %s OR gk.not_metni ILIKE %s)
+                      AND (gk.baslik ILIKE %s ESCAPE '\' OR gk.not_metni ILIKE %s ESCAPE '\')
                     ORDER BY gk.olusturma_tarihi DESC
                     LIMIT 50
                 """
@@ -62,7 +63,7 @@ async def search(
                     LEFT JOIN kullanici k ON k.id = gk.sorumlu_id
                     WHERE gk.arsivlendi_mi = FALSE
                       AND p.arsivlendi_mi = FALSE
-                      AND (gk.baslik ILIKE %s OR gk.not_metni ILIKE %s)
+                      AND (gk.baslik ILIKE %s ESCAPE '\' OR gk.not_metni ILIKE %s ESCAPE '\')
                     ORDER BY gk.olusturma_tarihi DESC
                     LIMIT 50
                 """
@@ -74,7 +75,7 @@ async def search(
                     FROM gorev_karti gk
                     JOIN proje p ON p.id = gk.proje_id
                     LEFT JOIN kullanici k ON k.id = gk.sorumlu_id
-                    WHERE (gk.baslik ILIKE %s OR gk.not_metni ILIKE %s)
+                    WHERE (gk.baslik ILIKE %s ESCAPE '\' OR gk.not_metni ILIKE %s ESCAPE '\')
                     ORDER BY gk.olusturma_tarihi DESC
                     LIMIT 50
                 """
@@ -102,7 +103,7 @@ async def search(
                     SELECT id, baslik, amac_konu, arsivlendi_mi, olusturma_tarihi
                     FROM proje
                     WHERE arsivlendi_mi = TRUE
-                      AND (baslik ILIKE %s OR amac_konu ILIKE %s)
+                      AND (baslik ILIKE %s ESCAPE '\' OR amac_konu ILIKE %s ESCAPE '\')
                     ORDER BY olusturma_tarihi DESC
                     LIMIT 30
                 """
@@ -111,7 +112,7 @@ async def search(
                     SELECT id, baslik, amac_konu, arsivlendi_mi, olusturma_tarihi
                     FROM proje
                     WHERE arsivlendi_mi = FALSE
-                      AND (baslik ILIKE %s OR amac_konu ILIKE %s)
+                      AND (baslik ILIKE %s ESCAPE '\' OR amac_konu ILIKE %s ESCAPE '\')
                     ORDER BY olusturma_tarihi DESC
                     LIMIT 30
                 """
@@ -119,7 +120,7 @@ async def search(
                 proj_sql = """
                     SELECT id, baslik, amac_konu, arsivlendi_mi, olusturma_tarihi
                     FROM proje
-                    WHERE (baslik ILIKE %s OR amac_konu ILIKE %s)
+                    WHERE (baslik ILIKE %s ESCAPE '\' OR amac_konu ILIKE %s ESCAPE '\')
                     ORDER BY olusturma_tarihi DESC
                     LIMIT 30
                 """

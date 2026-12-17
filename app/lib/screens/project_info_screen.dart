@@ -280,9 +280,13 @@ class _ProjectInfoScreenState extends State<ProjectInfoScreen> {
                                   tooltip: 'Üyeyi çıkar',
                                   icon: const Icon(Icons.person_remove_outlined),
                                   onPressed: () async {
-                                    await widget.api
-                                        .removeProjectMember(widget.projectId, m.kullaniciId);
-                                    await _load();
+                                    try {
+                                      await widget.api
+                                          .removeProjectMember(widget.projectId, m.kullaniciId);
+                                      await _load();
+                                    } on ApiException catch (e) {
+                                      if (mounted) setState(() => _error = e.message);
+                                    }
                                   },
                                 )
                               : null,
@@ -371,8 +375,12 @@ class _ProjectInfoScreenState extends State<ProjectInfoScreen> {
                                         tooltip: 'Notu sil',
                                         icon: const Icon(Icons.delete_outline),
                                         onPressed: () async {
-                                          await widget.api.deleteNote(widget.projectId, n.id);
-                                          await _load();
+                                          try {
+                                            await widget.api.deleteNote(widget.projectId, n.id);
+                                            await _load();
+                                          } on ApiException catch (e) {
+                                            if (mounted) setState(() => _error = e.message);
+                                          }
                                         },
                                       ),
                                     ],

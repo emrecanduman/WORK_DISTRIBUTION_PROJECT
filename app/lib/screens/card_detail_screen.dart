@@ -301,13 +301,17 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                         child: ListTile(
                           leading: Checkbox(
                             value: s.tamamlandiMi,
-                            onChanged: _editable
-                                ? (val) async {
-                                    if (val == null) return;
-                                    await widget.api.toggleSubtask(s.id, val);
-                                    await _load();
-                                  }
-                                : null,
+                                onChanged: _editable
+                                    ? (val) async {
+                                        if (val == null) return;
+                                        try {
+                                          await widget.api.toggleSubtask(s.id, val);
+                                          await _load();
+                                        } on ApiException catch (e) {
+                                          if (mounted) setState(() => _error = e.message);
+                                        }
+                                      }
+                                    : null,
                           ),
                           title: Text(
                             s.baslik,
@@ -315,16 +319,20 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                               decoration: s.tamamlandiMi ? TextDecoration.lineThrough : null,
                             ),
                           ),
-                          trailing: _editable
-                              ? IconButton(
-                                  tooltip: 'Alt görevi sil',
-                                  icon: const Icon(Icons.delete_outline),
-                                  onPressed: () async {
-                                    await widget.api.deleteSubtask(s.id);
-                                    await _load();
-                                  },
-                                )
-                              : null,
+                              trailing: _editable
+                                  ? IconButton(
+                                      tooltip: 'Alt görevi sil',
+                                      icon: const Icon(Icons.delete_outline),
+                                      onPressed: () async {
+                                        try {
+                                          await widget.api.deleteSubtask(s.id);
+                                          await _load();
+                                        } on ApiException catch (e) {
+                                          if (mounted) setState(() => _error = e.message);
+                                        }
+                                      },
+                                    )
+                                  : null,
                         ),
                       )),
                   if (_editable) ...[
@@ -386,8 +394,12 @@ class _CardDetailScreenState extends State<CardDetailScreen> {
                                   tooltip: 'Yorumu sil',
                                   icon: const Icon(Icons.delete_outline, size: 18),
                                   onPressed: () async {
-                                    await widget.api.deleteComment(y.id);
-                                    await _load();
+                                    try {
+                                      await widget.api.deleteComment(y.id);
+                                      await _load();
+                                    } on ApiException catch (e) {
+                                      if (mounted) setState(() => _error = e.message);
+                                    }
                                   },
                                 ),
                               ],

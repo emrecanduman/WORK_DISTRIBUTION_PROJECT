@@ -129,6 +129,41 @@ CREATE POLICY p_kullanici_delete ON kullanici
     FOR DELETE
     USING (FALSE); -- Kullanici silinmez, pasif yapilir (Tablo 5.1)
 
+-- B4: Standart kullanici kendi rol, aktif_mi, eposta veya guvenlik alanlarini yukseltemez
+-- SECURITY INVOKER olarak calisir: API/dogrudan baglantida current_user = 'gorevakis_app',
+-- SECURITY DEFINER kimlik fonksiyonlarinda ise current_user = 'gorevakis_admin' olur.
+CREATE OR REPLACE FUNCTION fn_kullanici_before_update()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF current_user = 'gorevakis_app' AND NOT app_is_admin() THEN
+        IF NEW.id IS DISTINCT FROM OLD.id
+           OR NEW.eposta IS DISTINCT FROM OLD.eposta
+           OR NEW.rol IS DISTINCT FROM OLD.rol
+           OR NEW.aktif_mi IS DISTINCT FROM OLD.aktif_mi
+           OR NEW.olusturma_tarihi IS DISTINCT FROM OLD.olusturma_tarihi
+           OR NEW.parola_ozeti IS DISTINCT FROM OLD.parola_ozeti
+           OR NEW.hatali_giris_sayisi IS DISTINCT FROM OLD.hatali_giris_sayisi
+           OR NEW.kilit_bitis_tarihi IS DISTINCT FROM OLD.kilit_bitis_tarihi
+           OR NEW.son_aktivite_tarihi IS DISTINCT FROM OLD.son_aktivite_tarihi
+           OR NEW.oturum_versiyonu IS DISTINCT FROM OLD.oturum_versiyonu
+           OR NEW.sifre_sifirlama_token_ozeti IS DISTINCT FROM OLD.sifre_sifirlama_token_ozeti
+           OR NEW.sifre_sifirlama_son_gecerlilik IS DISTINCT FROM OLD.sifre_sifirlama_son_gecerlilik THEN
+            RAISE EXCEPTION 'Bu kullanıcı alanlarını değiştirme yetkiniz bulunmuyor'
+                USING ERRCODE = '42501';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_kullanici_before_update ON kullanici;
+CREATE TRIGGER trg_kullanici_before_update
+    BEFORE UPDATE ON kullanici
+    FOR EACH ROW
+    EXECUTE FUNCTION fn_kullanici_before_update();
+
 -- 3.2 DAVET (Yalnizca Yonetici)
 DROP POLICY IF EXISTS p_davet_select ON davet;
 CREATE POLICY p_davet_select ON davet
@@ -160,7 +195,17 @@ CREATE POLICY p_bildirim_select ON bildirim
 DROP POLICY IF EXISTS p_bildirim_insert ON bildirim;
 CREATE POLICY p_bildirim_insert ON bildirim
     FOR INSERT
-    WITH CHECK (app_is_active_user());
+    WITH CHECK (
+        tur = 'atama'
+        AND EXISTS (
+            SELECT 1
+            FROM gorev_karti gk
+            WHERE gk.id = kart_id
+              AND app_is_project_member(gk.proje_id)
+              AND (gk.sorumlu_id = kullanici_id OR app_is_admin())
+              AND fn_sorumlu_gecerli_mi(gk.proje_id, kullanici_id)
+        )
+    );
 
 DROP POLICY IF EXISTS p_bildirim_update ON bildirim;
 CREATE POLICY p_bildirim_update ON bildirim
@@ -358,11 +403,28 @@ CREATE POLICY p_yorum_delete ON yorum
     );
 
 -- =========================================================================
--- 4. GOREVAKIS_APP ROL IZINLERI (Minimum Yetki Ilkesi)
+-- 4. GOREVAKIS_APP ROL IZINLERI (Minimum Yetki Ilkesi — B5)
 -- =========================================================================
+REVOKE ALL ON kullanici, davet FROM gorevakis_app;
+
+GRANT SELECT (
+    id, ad_soyad, eposta, telefon, rol, aktif_mi,
+    atama_bildirimi_acik, teslim_bildirimi_acik, olusturma_tarihi,
+    hatali_giris_sayisi, kilit_bitis_tarihi, oturum_versiyonu
+) ON kullanici TO gorevakis_app;
+
+GRANT UPDATE (
+    ad_soyad, telefon, atama_bildirimi_acik, teslim_bildirimi_acik,
+    eposta, rol, aktif_mi, hatali_giris_sayisi, kilit_bitis_tarihi, oturum_versiyonu
+) ON kullanici TO gorevakis_app;
+
+GRANT SELECT (
+    id, davet_eden_id, eposta, son_gecerlilik, durum, olusturma_tarihi
+) ON davet TO gorevakis_app;
+
+GRANT INSERT, UPDATE ON davet TO gorevakis_app;
+
 GRANT SELECT, INSERT, UPDATE, DELETE ON
-    kullanici,
-    davet,
     bildirim,
     proje,
     proje_uyesi,

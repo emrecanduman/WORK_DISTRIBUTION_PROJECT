@@ -42,6 +42,11 @@ class _GorevAkisAppState extends State<GorevAkisApp> {
   void initState() {
     super.initState();
     _api = widget.apiClient ?? ApiClient();
+    _api.onUnauthorized = () {
+      if (mounted && _user != null) {
+        _onLogout();
+      }
+    };
   }
 
   Future<void> _refreshMeta() async {
@@ -218,12 +223,20 @@ class _GorevAkisAppState extends State<GorevAkisApp> {
   }
 
   Future<void> _openSearch(BuildContext navCtx, AppUser user) async {
-    final memberIds = _projectsCache.where((p) => p.uyeMi).map((p) => p.id).toSet();
+    final memberIds = _projectsCache
+        .where((p) => p.uyeMi && !p.arsivlendiMi)
+        .map((p) => p.id)
+        .toSet();
+    final archivedIds = _projectsCache
+        .where((p) => p.arsivlendiMi)
+        .map((p) => p.id)
+        .toSet();
     await Navigator.of(navCtx).push(
       MaterialPageRoute(
         builder: (_) => SearchScreen(
           api: _api,
           memberProjectIds: memberIds,
+          archivedProjectIds: archivedIds,
           isAdmin: user.isAdmin,
           onOpenProject: (pid) {
             Navigator.of(navCtx).pop();
@@ -233,7 +246,8 @@ class _GorevAkisAppState extends State<GorevAkisApp> {
             });
           },
           onOpenCard: (card) {
-            final canEdit = user.isAdmin || memberIds.contains(card.projeId);
+            final canEdit = (user.isAdmin || memberIds.contains(card.projeId)) &&
+                !archivedIds.contains(card.projeId);
             Navigator.of(navCtx).push(
               MaterialPageRoute(
                 builder: (_) => CardDetailScreen(

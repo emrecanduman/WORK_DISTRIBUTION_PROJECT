@@ -152,7 +152,7 @@ INSERT INTO proje_notu (id, proje_id, anahtar, bilgi) VALUES
     'Yedekleme Sunucusu SSH',
     fn_proje_notu_sifrele(
         'host=10.10.20.15 port=2222 user=backup_ops path=/srv/backups/gorevakis',
-        COALESCE(NULLIF(current_setting('app.enc_key', true), ''), 'ahsatech_dev_notes_key_2026_32bytes')
+        current_setting('app.enc_key')
     )
 ),
 (
@@ -161,7 +161,7 @@ INSERT INTO proje_notu (id, proje_id, anahtar, bilgi) VALUES
     'Müşteri A Test Ortamı Erişimi',
     fn_proje_notu_sifrele(
         'url=https://test-panel.musteria.local api_key=MUSTERIA-INTERNAL-2026-KEY',
-        COALESCE(NULLIF(current_setting('app.enc_key', true), ''), 'ahsatech_dev_notes_key_2026_32bytes')
+        current_setting('app.enc_key')
     )
 ),
 (
@@ -170,7 +170,7 @@ INSERT INTO proje_notu (id, proje_id, anahtar, bilgi) VALUES
     'Mobil Uygulama İmzalama Anahtarı Notu',
     fn_proje_notu_sifrele(
         'keystore=/secure/ahsatech-mobile2.jks alias=gorevakis_release_2026',
-        COALESCE(NULLIF(current_setting('app.enc_key', true), ''), 'ahsatech_dev_notes_key_2026_32bytes')
+        current_setting('app.enc_key')
     )
 )
 ON CONFLICT (id) DO NOTHING;

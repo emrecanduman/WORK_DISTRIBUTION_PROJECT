@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,10 +6,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'package:gorev_akis/core/api_client.dart';
 import 'package:gorev_akis/core/draft_store.dart';
 import 'package:gorev_akis/core/theme.dart';
+import 'package:gorev_akis/core/ws_client.dart';
 import 'package:gorev_akis/models/models.dart';
 import 'package:gorev_akis/screens/board_screen.dart';
 import 'package:gorev_akis/screens/card_detail_screen.dart';
@@ -107,6 +110,72 @@ Widget _wrap(Widget child) => MaterialApp(
       theme: buildGorevAkisTheme(),
       home: child,
     );
+
+class _FakeWebSocketSink implements WebSocketSink {
+  final List<dynamic> sent = [];
+  bool closed = false;
+  final Completer<void> _doneCompleter = Completer<void>();
+
+  @override
+  void add(dynamic data) => sent.add(data);
+
+  @override
+  void addError(Object error, [StackTrace? stackTrace]) {}
+
+  @override
+  Future<dynamic> addStream(Stream<dynamic> stream) async {
+    await for (final item in stream) {
+      sent.add(item);
+    }
+  }
+
+  @override
+  Future<dynamic> close([int? closeCode, String? closeReason]) async {
+    closed = true;
+    if (!_doneCompleter.isCompleted) {
+      _doneCompleter.complete();
+    }
+  }
+
+  @override
+  Future<dynamic> get done => _doneCompleter.future;
+}
+
+class _FakeWebSocketChannel implements WebSocketChannel {
+  _FakeWebSocketChannel() : _incoming = StreamController<dynamic>.broadcast();
+
+  final StreamController<dynamic> _incoming;
+  final _FakeWebSocketSink _sink = _FakeWebSocketSink();
+
+  void emitServerJson(Map<String, dynamic> data) {
+    _incoming.add(jsonEncode(data));
+  }
+
+  Future<void> simulateDisconnect() async {
+    await _incoming.close();
+  }
+
+  @override
+  Stream<dynamic> get stream => _incoming.stream;
+
+  @override
+  WebSocketSink get sink => _sink;
+
+  @override
+  int? get closeCode => null;
+
+  @override
+  String? get closeReason => null;
+
+  @override
+  String? get protocol => null;
+
+  @override
+  Future<void> get ready => Future.value();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   setUp(() {
@@ -422,5 +491,106 @@ void main() {
       FlutterError.onError = prevHandler;
       await tester.binding.setSurfaceSize(null);
     }
+  });
+
+  test('B1 & Y6: changePassword token gunceller ve non-JSON 502 yanitini temizce yakalar',
+      () async {
+    bool unauthorizedCalled = false;
+    final mockHttp = MockClient((req) async {
+      if (req.url.path.endsWith('/profile/change-password')) {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({
+            'message': 'Şifreniz başarıyla güncellendi.',
+            'access_token': 'new_jwt_token_v2',
+            'token_type': 'bearer',
+          })),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (req.url.path.endsWith('/projects')) {
+        return http.Response('<html><body>502 Bad Gateway</body></html>', 502);
+      }
+      return http.Response('{}', 401);
+    });
+
+    final api = ApiClient(
+      baseUrl: 'http://test.local/api/v1',
+      httpClient: mockHttp,
+      onUnauthorized: () => unauthorizedCalled = true,
+    );
+    api.token = 'old_jwt_token_v1';
+
+    final msg = await api.changePassword('OldPass1!', 'NewPass2!');
+    expect(msg, contains('güncellendi'));
+    expect(api.token, equals('new_jwt_token_v2'));
+
+    await expectLater(
+      api.listProjects(),
+      throwsA(isA<ApiException>().having((e) => e.statusCode, 'statusCode', 502)),
+    );
+    expect(unauthorizedCalled, isFalse);
+
+    await expectLater(
+      api.getMe(),
+      throwsA(isA<ApiException>().having((e) => e.statusCode, 'statusCode', 401)),
+    );
+    expect(unauthorizedCalled, isTrue);
+  });
+
+  test('B7: ProjectRealtimeClient ping gonderir ve baglanti kopunca otomatik yeniden baglanir',
+      () async {
+    int ticketCount = 0;
+    final mockHttp = MockClient((req) async {
+      if (req.url.path.endsWith('/ws/ticket')) {
+        ticketCount++;
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({'ticket': 't_$ticketCount', 'expires_in': 30})),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final api = ApiClient(baseUrl: 'http://test.local/api/v1', httpClient: mockHttp);
+    api.token = 'valid_token';
+
+    final channels = <_FakeWebSocketChannel>[];
+    final ws = ProjectRealtimeClient(
+      api: api,
+      pingInterval: const Duration(milliseconds: 30),
+      initialBackoff: const Duration(milliseconds: 20),
+      channelFactory: (_) {
+        final ch = _FakeWebSocketChannel();
+        channels.add(ch);
+        return ch;
+      },
+    );
+
+    bool reconnectedCalled = false;
+    final events = <String>[];
+    await ws.connect(
+      'p-1',
+      (evt) => events.add(evt['type'] as String),
+      onReconnected: () => reconnectedCalled = true,
+    );
+
+    expect(channels.length, 1);
+    channels[0].emitServerJson({'type': 'connected', 'project_id': 'p-1'});
+    await Future<void>.delayed(const Duration(milliseconds: 45));
+    expect((channels[0].sink as _FakeWebSocketSink).sent, contains('ping'));
+
+    // Kopma simule et -> otomatik yeniden baglanmali
+    await channels[0].simulateDisconnect();
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+
+    expect(channels.length, greaterThanOrEqualTo(2));
+    channels[1].emitServerJson({'type': 'connected', 'project_id': 'p-1'});
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(reconnectedCalled, isTrue);
+    expect(events.where((t) => t == 'connected').length, 2);
+
+    await ws.disconnect();
   });
 }

@@ -13,6 +13,13 @@ BACKUP_FILE="$1"
 DB_USER="${POSTGRES_USER:-gorevakis_admin}"
 TARGET_DB="${2:-${POSTGRES_DB:-gorevakis}}"
 
+case "${TARGET_DB}" in
+  ""|*[!A-Za-z0-9_]*|[0-9]*)
+    echo "[RESTORE] Hata: Gecersiz hedef veritabani adi: ${TARGET_DB}" >&2
+    exit 1
+    ;;
+esac
+
 if [ ! -f "${BACKUP_FILE}" ]; then
   echo "[RESTORE] Hata: Yedek dosyasi bulunamadi: ${BACKUP_FILE}" >&2
   exit 1
