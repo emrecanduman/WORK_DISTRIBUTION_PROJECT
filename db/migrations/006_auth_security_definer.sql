@@ -1,9 +1,9 @@
 -- 006_auth_security_definer.sql
 -- GorevAkis — NOBYPASSRLS (gorevakis_app) ile uyumlu dar kapsamli SECURITY DEFINER kimlik yardimcilari.
 -- 9 tablodaki FORCE ROW LEVEL SECURITY politikalarini hic gevsetmez; yalnizca oturum oncesi
--- giris, kilit, davet kabul, sifre sifirlama ve 24s teslim hatirlatma akislarini destekler.
+-- giris, kilit, davet kabul, sifre sifirlama, sifre degistirme/cikis ve 24s teslim hatirlatma akislarini destekler.
 
--- 1. E-posta ile kullanici bulma (login / password-reset)
+-- 1. E-posta ile kullanici bulma (yalnizca oturum oncesi sistem baglaminda)
 CREATE OR REPLACE FUNCTION fn_auth_get_user_by_email(p_eposta TEXT)
 RETURNS TABLE (
     id UUID,
@@ -20,11 +20,18 @@ RETURNS TABLE (
     son_aktivite_tarihi TIMESTAMPTZ,
     oturum_versiyonu INTEGER
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+BEGIN
+    IF app_current_user_id() IS NOT NULL THEN
+        RAISE EXCEPTION 'Bu fonksiyon aktif kullanıcı oturumu içinde çağrılamaz'
+            USING ERRCODE = '42501';
+    END IF;
+
+    RETURN QUERY
     SELECT k.id, k.ad_soyad, k.eposta, k.telefon, k.rol, k.aktif_mi,
            k.atama_bildirimi_acik, k.teslim_bildirimi_acik,
            k.parola_ozeti, k.hatali_giris_sayisi, k.kilit_bitis_tarihi,
@@ -32,6 +39,7 @@ AS $$
     FROM kullanici k
     WHERE lower(k.eposta) = lower(trim(p_eposta))
     LIMIT 1;
+END;
 $$;
 
 -- 2. Oturum dogrulama icin kullanici bilgisi (JWT sub ile)
@@ -79,6 +87,11 @@ DECLARE
     v_count INTEGER;
     v_lock TIMESTAMPTZ;
 BEGIN
+    IF app_current_user_id() IS NOT NULL THEN
+        RAISE EXCEPTION 'Bu fonksiyon aktif kullanıcı oturumu içinde çağrılamaz'
+            USING ERRCODE = '42501';
+    END IF;
+
     UPDATE kullanici k
     SET hatali_giris_sayisi = CASE
             WHEN k.kilit_bitis_tarihi IS NOT NULL AND k.kilit_bitis_tarihi <= NOW()
@@ -100,15 +113,22 @@ $$;
 -- 4. Basarili giris: sayac ve kilidi sifirla, son_aktivite_tarihi guncelle
 CREATE OR REPLACE FUNCTION fn_auth_record_login_success(p_user_id UUID)
 RETURNS VOID
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+BEGIN
+    IF app_current_user_id() IS NOT NULL THEN
+        RAISE EXCEPTION 'Bu fonksiyon aktif kullanıcı oturumu içinde çağrılamaz'
+            USING ERRCODE = '42501';
+    END IF;
+
     UPDATE kullanici
     SET hatali_giris_sayisi = 0,
         kilit_bitis_tarihi = NULL,
         son_aktivite_tarihi = NOW()
     WHERE id = p_user_id;
+END;
 $$;
 
 -- 5. Oturum aktivitesi guncelleme
@@ -180,29 +200,40 @@ BEGIN
 END;
 $$;
 
--- 7. Sifre sifirlama token kaydetme
+-- 7. Sifre sifirlama token kaydetme (yalnizca oturum oncesi sistem baglaminda)
 CREATE OR REPLACE FUNCTION fn_auth_set_reset_token(
     p_user_id UUID,
     p_token_ozeti TEXT,
     p_ttl_minutes INTEGER DEFAULT 60
 )
 RETURNS VOID
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+BEGIN
+    IF app_current_user_id() IS NOT NULL THEN
+        RAISE EXCEPTION 'Bu fonksiyon aktif kullanıcı oturumu içinde çağrılamaz'
+            USING ERRCODE = '42501';
+    END IF;
+
     UPDATE kullanici
     SET sifre_sifirlama_token_ozeti = p_token_ozeti,
         sifre_sifirlama_son_gecerlilik = NOW() + (p_ttl_minutes || ' minutes')::INTERVAL
     WHERE id = p_user_id AND aktif_mi = TRUE;
+END;
 $$;
 
 -- 8. Sifre sifirlama onaylama (tek kullanimlik token, kilit ve oturum sifirlama)
+DROP FUNCTION IF EXISTS fn_auth_confirm_reset(TEXT, TEXT);
 CREATE OR REPLACE FUNCTION fn_auth_confirm_reset(
     p_token_ozeti TEXT,
     p_yeni_parola_ozeti TEXT
 )
-RETURNS TEXT
+RETURNS TABLE (
+    durum_kodu TEXT,
+    kullanici_id UUID
+)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -216,11 +247,13 @@ BEGIN
     FOR UPDATE;
 
     IF NOT FOUND THEN
-        RETURN 'NOT_FOUND';
+        RETURN QUERY SELECT 'NOT_FOUND'::TEXT, NULL::UUID;
+        RETURN;
     END IF;
 
     IF NOT v_user.aktif_mi THEN
-        RETURN 'INACTIVE';
+        RETURN QUERY SELECT 'INACTIVE'::TEXT, v_user.id;
+        RETURN;
     END IF;
 
     IF v_user.sifre_sifirlama_son_gecerlilik IS NULL OR v_user.sifre_sifirlama_son_gecerlilik < NOW() THEN
@@ -228,7 +261,8 @@ BEGIN
         SET sifre_sifirlama_token_ozeti = NULL,
             sifre_sifirlama_son_gecerlilik = NULL
         WHERE id = v_user.id;
-        RETURN 'EXPIRED';
+        RETURN QUERY SELECT 'EXPIRED'::TEXT, v_user.id;
+        RETURN;
     END IF;
 
     UPDATE kullanici
@@ -240,11 +274,86 @@ BEGIN
         oturum_versiyonu = oturum_versiyonu + 1
     WHERE id = v_user.id;
 
-    RETURN 'OK';
+    RETURN QUERY SELECT 'OK'::TEXT, v_user.id;
 END;
 $$;
 
--- 9. 24 saat teslim hatirlatmasi icin sistem sorgusu (dis push yok, yalniz kurum ici bildirim + Mailpit)
+-- 9. Oturum sahibinin kendi parola ozetini okumasi (B4/B5 uyumlu dar yardimci)
+CREATE OR REPLACE FUNCTION fn_auth_get_own_password_hash()
+RETURNS TEXT
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID;
+    v_hash TEXT;
+BEGIN
+    v_uid := app_current_user_id();
+    IF v_uid IS NULL OR NOT app_is_active_user() THEN
+        RAISE EXCEPTION 'Aktif kullanıcı oturumu gerekli'
+            USING ERRCODE = '42501';
+    END IF;
+
+    SELECT parola_ozeti INTO v_hash
+    FROM kullanici
+    WHERE id = v_uid;
+
+    RETURN v_hash;
+END;
+$$;
+
+-- 10. Oturum sahibinin kendi sifresini degistirmesi ve oturum_versiyonu artirmasi (B1/B4/B5)
+CREATE OR REPLACE FUNCTION fn_auth_change_password(p_yeni_parola_ozeti TEXT)
+RETURNS INTEGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID;
+    v_new_ver INTEGER;
+BEGIN
+    v_uid := app_current_user_id();
+    IF v_uid IS NULL OR NOT app_is_active_user() THEN
+        RAISE EXCEPTION 'Aktif kullanıcı oturumu gerekli'
+            USING ERRCODE = '42501';
+    END IF;
+
+    UPDATE kullanici
+    SET parola_ozeti = p_yeni_parola_ozeti,
+        oturum_versiyonu = oturum_versiyonu + 1
+    WHERE id = v_uid
+    RETURNING oturum_versiyonu INTO v_new_ver;
+
+    RETURN v_new_ver;
+END;
+$$;
+
+-- 11. Oturum sahibinin guvenli cikisi (B4/B8)
+CREATE OR REPLACE FUNCTION fn_auth_logout()
+RETURNS VOID
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+    v_uid UUID;
+BEGIN
+    v_uid := app_current_user_id();
+    IF v_uid IS NULL THEN
+        RAISE EXCEPTION 'Aktif kullanıcı oturumu gerekli'
+            USING ERRCODE = '42501';
+    END IF;
+
+    UPDATE kullanici
+    SET oturum_versiyonu = oturum_versiyonu + 1
+    WHERE id = v_uid;
+END;
+$$;
+
+-- 12. 24 saat teslim hatirlatmasi icin sistem sorgusu (yalnizca sistem baglaminda)
 CREATE OR REPLACE FUNCTION fn_system_due_soon_cards()
 RETURNS TABLE (
     kart_id UUID,
@@ -254,11 +363,18 @@ RETURNS TABLE (
     kullanici_eposta VARCHAR(255),
     kullanici_ad VARCHAR(120)
 )
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+BEGIN
+    IF app_current_user_id() IS NOT NULL THEN
+        RAISE EXCEPTION 'Bu fonksiyon aktif kullanıcı oturumu içinde çağrılamaz'
+            USING ERRCODE = '42501';
+    END IF;
+
+    RETURN QUERY
     SELECT gk.id, gk.baslik, gk.son_tarih, k.id, k.eposta, k.ad_soyad
     FROM gorev_karti gk
     JOIN kullanici k ON k.id = gk.sorumlu_id
@@ -278,20 +394,49 @@ AS $$
             AND b.tur = 'teslim'
             AND b.olusturma_tarihi >= NOW() - INTERVAL '24 hours'
       );
+END;
 $$;
 
+-- 13. 24 saat teslim bildirimi ekleme (yalnizca sistem baglaminda ve dogrulanmis kart icin)
 CREATE OR REPLACE FUNCTION fn_system_insert_due_notification(
     p_kullanici_id UUID,
     p_kart_id UUID,
     p_mesaj TEXT
 )
 RETURNS VOID
-LANGUAGE sql
+LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
+BEGIN
+    IF app_current_user_id() IS NOT NULL THEN
+        RAISE EXCEPTION 'Bu fonksiyon aktif kullanıcı oturumu içinde çağrılamaz'
+            USING ERRCODE = '42501';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1
+        FROM gorev_karti gk
+        JOIN proje p ON p.id = gk.proje_id
+        JOIN kullanici k ON k.id = gk.sorumlu_id
+        WHERE gk.id = p_kart_id
+          AND gk.sorumlu_id = p_kullanici_id
+          AND gk.arsivlendi_mi = FALSE
+          AND p.arsivlendi_mi = FALSE
+          AND gk.durum IN ('Yapilacak', 'Devam Ediyor')
+          AND gk.son_tarih IS NOT NULL
+          AND gk.son_tarih > NOW()
+          AND gk.son_tarih <= NOW() + INTERVAL '24 hours'
+          AND k.aktif_mi = TRUE
+          AND k.teslim_bildirimi_acik = TRUE
+    ) THEN
+        RAISE EXCEPTION 'Teslim bildirimi koşullarını sağlayan kart bulunamadı'
+            USING ERRCODE = '42501';
+    END IF;
+
     INSERT INTO bildirim (kullanici_id, kart_id, tur, mesaj, okundu_mu)
     VALUES (p_kullanici_id, p_kart_id, 'teslim', p_mesaj, FALSE);
+END;
 $$;
 
 GRANT EXECUTE ON FUNCTION
@@ -303,6 +448,9 @@ GRANT EXECUTE ON FUNCTION
     fn_auth_accept_invite(TEXT, VARCHAR, VARCHAR, TEXT),
     fn_auth_set_reset_token(UUID, TEXT, INTEGER),
     fn_auth_confirm_reset(TEXT, TEXT),
+    fn_auth_get_own_password_hash(),
+    fn_auth_change_password(TEXT),
+    fn_auth_logout(),
     fn_system_due_soon_cards(),
     fn_system_insert_due_notification(UUID, UUID, TEXT)
 TO gorevakis_app;

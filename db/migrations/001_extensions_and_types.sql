@@ -9,8 +9,7 @@ DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'gorevakis_app') THEN
         CREATE ROLE gorevakis_app
-            LOGIN
-            PASSWORD 'gorevakis_app_dev_2026'
+            NOLOGIN
             NOSUPERUSER
             NOCREATEDB
             NOCREATEROLE

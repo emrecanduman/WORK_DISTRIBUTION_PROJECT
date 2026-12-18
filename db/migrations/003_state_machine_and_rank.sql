@@ -168,8 +168,19 @@ BEGIN
         END IF;
     END IF;
 
-    -- FAZ 0 Revizyon 1: Optimistic Locking surum artirimi
-    NEW.versiyon := OLD.versiyon + 1;
+    -- FAZ 0 Revizyon 1: Optimistic Locking surum artirimi (reindex sirasinda surum artirilmaz — B3)
+    IF current_setting('app.reindexing', true) = 'on'
+       AND NEW.baslik = OLD.baslik
+       AND NEW.not_metni = OLD.not_metni
+       AND NEW.durum = OLD.durum
+       AND NEW.sutun IS NOT DISTINCT FROM OLD.sutun
+       AND NEW.sorumlu_id IS NOT DISTINCT FROM OLD.sorumlu_id
+       AND NEW.son_tarih IS NOT DISTINCT FROM OLD.son_tarih
+       AND NEW.arsivlendi_mi = OLD.arsivlendi_mi THEN
+        NEW.versiyon := OLD.versiyon;
+    ELSE
+        NEW.versiyon := OLD.versiyon + 1;
+    END IF;
     RETURN NEW;
 END;
 $$;
@@ -236,13 +247,23 @@ AS $$
 DECLARE
     v_kart_id UUID;
     v_proje_id UUID;
+    v_kart_arsivli BOOLEAN;
 BEGIN
     v_kart_id := COALESCE(NEW.kart_id, OLD.kart_id);
-    SELECT proje_id INTO v_proje_id FROM gorev_karti WHERE id = v_kart_id;
+    SELECT proje_id, arsivlendi_mi INTO v_proje_id, v_kart_arsivli
+    FROM gorev_karti
+    WHERE id = v_kart_id;
+
     IF v_proje_id IS NOT NULL AND fn_proje_arsivli_mi(v_proje_id) THEN
         RAISE EXCEPTION 'Arşivlenmiş projede alt görev veya yorum değiştirilemez'
             USING ERRCODE = 'P0001';
     END IF;
+
+    IF COALESCE(v_kart_arsivli, FALSE) THEN
+        RAISE EXCEPTION 'Arşivlenmiş kartta alt görev veya yorum değiştirilemez; önce kart geri yüklenmelidir'
+            USING ERRCODE = 'P0001';
+    END IF;
+
     RETURN COALESCE(NEW, OLD);
 END;
 $$;
@@ -268,17 +289,24 @@ RETURNS VOID
 LANGUAGE plpgsql
 AS $$
 BEGIN
-    WITH sirali AS (
-        SELECT id, ROW_NUMBER() OVER (ORDER BY sira ASC, olusturma_tarihi ASC, id ASC) AS rn
-        FROM gorev_karti
-        WHERE proje_id = p_proje_id
-          AND sutun = p_sutun
-          AND arsivlendi_mi = FALSE
-    )
-    UPDATE gorev_karti gk
-    SET sira = sirali.rn * 1000.0
-    FROM sirali
-    WHERE gk.id = sirali.id;
+    PERFORM set_config('app.reindexing', 'on', true);
+    BEGIN
+        WITH sirali AS (
+            SELECT id, ROW_NUMBER() OVER (ORDER BY sira ASC, olusturma_tarihi ASC, id ASC) AS rn
+            FROM gorev_karti
+            WHERE proje_id = p_proje_id
+              AND sutun = p_sutun
+              AND arsivlendi_mi = FALSE
+        )
+        UPDATE gorev_karti gk
+        SET sira = sirali.rn * 1000.0
+        FROM sirali
+        WHERE gk.id = sirali.id;
+    EXCEPTION WHEN OTHERS THEN
+        PERFORM set_config('app.reindexing', 'off', true);
+        RAISE;
+    END;
+    PERFORM set_config('app.reindexing', 'off', true);
 END;
 $$;
 

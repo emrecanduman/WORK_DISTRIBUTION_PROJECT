@@ -58,8 +58,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
           if (unread > 0)
             TextButton(
               onPressed: () async {
-                await widget.api.markAllNotificationsRead();
-                await _load();
+                try {
+                  await widget.api.markAllNotificationsRead();
+                  await _load();
+                } on ApiException catch (e) {
+                  if (mounted) setState(() => _error = e.message);
+                }
               },
               child: const Text('Hepsini okudum'),
             ),
@@ -113,8 +117,12 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                                   ? null
                                   : TextButton(
                                       onPressed: () async {
-                                        await widget.api.markNotificationRead(n.id);
-                                        await _load();
+                                        try {
+                                          await widget.api.markNotificationRead(n.id);
+                                          await _load();
+                                        } on ApiException catch (e) {
+                                          if (mounted) setState(() => _error = e.message);
+                                        }
                                       },
                                       child: const Text('Okundu'),
                                     ),

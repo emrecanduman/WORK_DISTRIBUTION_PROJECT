@@ -11,6 +11,7 @@ from app.db import get_conn, get_rls_conn
 from app.deps import CurrentUser, get_current_user
 from app.errors import AppError
 from app.modules.mailer.service import send_password_reset_email
+from app.modules.realtime.hub import hub
 from app.security import (
     create_access_token,
     generate_raw_token,
@@ -21,6 +22,19 @@ from app.security import (
 )
 
 router = APIRouter(tags=["auth"])
+
+# B10: Hesap bulunamayan durumlarda zamanlama farkini esitlemek icin sahte Argon2id ozeti
+_DUMMY_PASSWORD_HASH = hash_password("GorevAkisDummyTimingGuard2026!")
+
+
+def _invalid_credentials_error() -> AppError:
+    return AppError(
+        status_code=401,
+        message="E-posta adresi veya şifre hatalı.",
+        reason="Girilen kimlik bilgileri doğrulanamadı.",
+        action="Bilgilerinizi kontrol edip tekrar deneyin.",
+        code="INVALID_CREDENTIALS",
+    )
 
 
 class LoginRequest(BaseModel):
@@ -87,15 +101,15 @@ async def login(body: LoginRequest) -> dict:
         cur = await conn.execute("SELECT * FROM fn_auth_get_user_by_email(%s)", (str(body.eposta),))
         user = await cur.fetchone()
         if not user:
-            raise AppError(
-                status_code=401,
-                message="E-posta adresi veya şifre hatalı.",
-                reason="Girilen kimlik bilgileri doğrulanamadı.",
-                action="Bilgilerinizi kontrol edip tekrar deneyin.",
-                code="INVALID_CREDENTIALS",
-            )
+            verify_password(body.parola, _DUMMY_PASSWORD_HASH)
+            raise _invalid_credentials_error()
 
+        pw_ok = verify_password(body.parola, user["parola_ozeti"])
+
+        # B10: Hatali parolada hesabın pasif/kilitli olup olmadigini sizdirma
         if not user["aktif_mi"]:
+            if not pw_ok:
+                raise _invalid_credentials_error()
             raise AppError(
                 status_code=403,
                 message="Hesabınız pasif duruma alınmıştır.",
@@ -110,6 +124,8 @@ async def login(body: LoginRequest) -> dict:
             if lock_until.tzinfo is None:
                 lock_until = lock_until.replace(tzinfo=timezone.utc)
             if lock_until > now:
+                if not pw_ok:
+                    raise _invalid_credentials_error()
                 remaining_min = max(1, int((lock_until - now).total_seconds() // 60) + 1)
                 raise AppError(
                     status_code=403,
@@ -120,7 +136,7 @@ async def login(body: LoginRequest) -> dict:
                     extra={"kilit_bitis_tarihi": lock_until.isoformat()},
                 )
 
-        if not verify_password(body.parola, user["parola_ozeti"]):
+        if not pw_ok:
             fcur = await conn.execute(
                 "SELECT * FROM fn_auth_record_login_failure(%s::uuid, %s, %s)",
                 (str(user["id"]), settings.login_max_attempts, settings.login_lockout_minutes),
@@ -135,7 +151,7 @@ async def login(body: LoginRequest) -> dict:
             await conn.execute("SELECT fn_auth_record_login_success(%s::uuid)", (str(user["id"]),))
 
     if failed_result is not None:
-        fail_count, lock_ts = failed_result
+        _, lock_ts = failed_result
         if lock_ts is not None:
             raise AppError(
                 status_code=403,
@@ -148,14 +164,7 @@ async def login(body: LoginRequest) -> dict:
                 code="ACCOUNT_LOCKED",
                 extra={"kilit_bitis_tarihi": lock_ts.isoformat()},
             )
-        kalan = settings.login_max_attempts - fail_count
-        raise AppError(
-            status_code=401,
-            message="E-posta adresi veya şifre hatalı.",
-            reason=f"Hatalı şifre girildi (kalan deneme hakkı: {max(0, kalan)}).",
-            action="Şifrenizi kontrol edip tekrar deneyin.",
-            code="INVALID_CREDENTIALS",
-        )
+        raise _invalid_credentials_error()
 
     token = create_access_token(str(user["id"]), user["rol"], int(user["oturum_versiyonu"]))
     return {
@@ -177,10 +186,8 @@ async def login(body: LoginRequest) -> dict:
 @router.post("/auth/logout")
 async def logout(user: CurrentUser = Depends(get_current_user)) -> dict:
     async with get_rls_conn(user.id, user.rol) as conn:
-        await conn.execute(
-            "UPDATE kullanici SET oturum_versiyonu = oturum_versiyonu + 1 WHERE id = %s::uuid",
-            (user.id,),
-        )
+        await conn.execute("SELECT fn_auth_logout()")
+    await hub.disconnect_user(user.id, code=4001)
     return {"message": "Oturum güvenli şekilde sonlandırıldı."}
 
 
@@ -200,6 +207,15 @@ async def me(user: CurrentUser = Depends(get_current_user)) -> dict:
 
 @router.post("/auth/invite/accept")
 async def accept_invite(body: InviteAcceptRequest) -> dict:
+    ad_soyad = body.ad_soyad.strip()
+    if not ad_soyad:
+        raise AppError(
+            status_code=400,
+            message="Ad soyad alanı boş bırakılamaz.",
+            reason="Geçerli bir ad soyad girilmelidir.",
+            action="Ad soyad bilginizi yazıp tekrar deneyin.",
+            code="NAME_REQUIRED",
+        )
     validate_password_strength(body.parola)
     token_hash = hash_token(body.token.strip())
     pw_hash = hash_password(body.parola)
@@ -207,7 +223,7 @@ async def accept_invite(body: InviteAcceptRequest) -> dict:
     async with get_conn() as conn:
         cur = await conn.execute(
             "SELECT * FROM fn_auth_accept_invite(%s, %s, %s, %s)",
-            (token_hash, body.ad_soyad.strip(), body.telefon, pw_hash),
+            (token_hash, ad_soyad, body.telefon, pw_hash),
         )
         row = await cur.fetchone()
 
@@ -252,7 +268,7 @@ async def accept_invite(body: InviteAcceptRequest) -> dict:
         "token_type": "bearer",
         "user": {
             "id": str(row["kullanici_id"]),
-            "ad_soyad": body.ad_soyad.strip(),
+            "ad_soyad": ad_soyad,
             "eposta": row["eposta"],
             "rol": row["rol"],
             "aktif_mi": True,
@@ -262,6 +278,7 @@ async def accept_invite(body: InviteAcceptRequest) -> dict:
 
 @router.post("/auth/password-reset/request")
 async def password_reset_request(body: PasswordResetRequest) -> dict:
+    email_target: tuple[str, str, str] | None = None
     async with get_conn() as conn:
         cur = await conn.execute("SELECT * FROM fn_auth_get_user_by_email(%s)", (str(body.eposta),))
         user = await cur.fetchone()
@@ -272,7 +289,10 @@ async def password_reset_request(body: PasswordResetRequest) -> dict:
                 "SELECT fn_auth_set_reset_token(%s::uuid, %s, %s)",
                 (str(user["id"]), token_hash, 60),
             )
-            await send_password_reset_email(user["eposta"], raw_token, user["ad_soyad"])
+            email_target = (user["eposta"], raw_token, user["ad_soyad"])
+
+    if email_target is not None:
+        await send_password_reset_email(*email_target)
 
     return {
         "message": "E-posta adresi sistemde kayıtlıysa şifre sıfırlama bağlantısı gönderildi."
@@ -287,12 +307,12 @@ async def password_reset_confirm(body: PasswordResetConfirmRequest) -> dict:
 
     async with get_conn() as conn:
         cur = await conn.execute(
-            "SELECT fn_auth_confirm_reset(%s, %s) AS res",
+            "SELECT * FROM fn_auth_confirm_reset(%s, %s)",
             (token_hash, pw_hash),
         )
         row = await cur.fetchone()
 
-    res = row["res"] if row else "NOT_FOUND"
+    res = row["durum_kodu"] if row else "NOT_FOUND"
     if res == "NOT_FOUND":
         raise AppError(
             status_code=404,
@@ -317,5 +337,8 @@ async def password_reset_confirm(body: PasswordResetConfirmRequest) -> dict:
             action="Kurum yöneticinizle iletişime geçin.",
             code="ACCOUNT_INACTIVE",
         )
+
+    if row and row.get("kullanici_id"):
+        await hub.disconnect_user(str(row["kullanici_id"]), code=4001)
 
     return {"message": "Şifreniz başarıyla güncellendi ve hesap kilidi sıfırlandı. Yeni şifrenizle giriş yapabilirsiniz."}

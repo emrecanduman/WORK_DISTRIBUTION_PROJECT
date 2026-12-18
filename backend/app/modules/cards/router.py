@@ -80,6 +80,18 @@ class CommentUpdateRequest(BaseModel):
     icerik: str = Field(default="")
 
 
+def _ensure_card_unarchived(card_or_flag: dict[str, Any] | bool, action_msg: str = "Değişiklik yapmak için önce kartı arşivden geri alın.") -> None:
+    is_archived = bool(card_or_flag["arsivlendi_mi"]) if isinstance(card_or_flag, dict) else bool(card_or_flag)
+    if is_archived:
+        raise AppError(
+            status_code=409,
+            message="Arşivlenmiş kartta bu işlem yapılamaz; önce geri yüklenmelidir.",
+            reason="Arşivli kartlar salt okunurdur.",
+            action=action_msg,
+            code="CARD_ARCHIVED",
+        )
+
+
 def _serialize_card(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
@@ -247,9 +259,9 @@ async def create_card(
                 SELECT gk.*, k.ad_soyad AS sorumlu_ad
                 FROM gorev_karti gk
                 LEFT JOIN kullanici k ON k.id = gk.sorumlu_id
-                WHERE gk.client_request_id = %s::uuid
+                WHERE gk.client_request_id = %s::uuid AND gk.proje_id = %s::uuid
                 """,
-                (req_id,),
+                (req_id, project_id),
             )
             existing = await ecur.fetchone()
             if existing:
@@ -312,11 +324,19 @@ async def create_card(
                     SELECT gk.*, k.ad_soyad AS sorumlu_ad
                     FROM gorev_karti gk
                     LEFT JOIN kullanici k ON k.id = gk.sorumlu_id
-                    WHERE gk.client_request_id = %s::uuid
+                    WHERE gk.client_request_id = %s::uuid AND gk.proje_id = %s::uuid
                     """,
-                    (req_id,),
+                    (req_id, project_id),
                 )
                 card = await ecur2.fetchone()
+                if not card:
+                    raise AppError(
+                        status_code=409,
+                        message="Bu istek kimliği başka bir projede zaten kullanılmış.",
+                        reason="Tekil istemci istek kimliği çakıştı.",
+                        action="Sayfayı yenileyip yeni bir istek kimliği ile tekrar deneyin.",
+                        code="UNIQUE_CONFLICT",
+                    )
                 response.status_code = status.HTTP_200_OK
         else:
             icur = await conn.execute(
@@ -377,14 +397,23 @@ async def add_card_to_board(
             (project_id,),
         )
         next_sira = float((await mcur.fetchone())["next_sira"])
-        await conn.execute(
+        ucur = await conn.execute(
             """
             UPDATE gorev_karti
             SET durum = 'Yapilacak', sutun = 'Yapilacak', sira = %s
-            WHERE id = %s::uuid
+            WHERE id = %s::uuid AND durum = 'Olusturuldu'
+            RETURNING id
             """,
             (next_sira, card_id),
         )
+        if not await ucur.fetchone():
+            raise AppError(
+                status_code=409,
+                message="Yalnızca 'Oluşturuldu' durumundaki kartlar panoya eklenebilir.",
+                reason="Kart durumu eşzamanlı olarak değişmiş.",
+                action="Panoyu yenileyip kartın güncel durumunu kontrol edin.",
+                code="INVALID_STATE_TRANSITION",
+            )
         updated = await _fetch_card(conn, card_id)
 
     serialized = _serialize_card(updated)
@@ -506,6 +535,18 @@ async def update_card(
         if body.clear_son_tarih:
             new_son_tarih = None
         elif body.son_tarih is not None:
+            due = body.son_tarih if body.son_tarih.tzinfo else body.son_tarih.replace(tzinfo=timezone.utc)
+            old_due = card["son_tarih"]
+            if old_due is not None and old_due.tzinfo is None:
+                old_due = old_due.replace(tzinfo=timezone.utc)
+            if (old_due is None or due != old_due) and due < datetime.now(timezone.utc):
+                raise AppError(
+                    status_code=400,
+                    message="Son tarih geçmiş bir zaman olamaz.",
+                    reason="Görev kartı için geçmiş tarih seçildi.",
+                    action="Şimdiki zamandan ileri bir son tarih seçin.",
+                    code="PAST_DUE_DATE",
+                )
             new_son_tarih = body.son_tarih
         else:
             new_son_tarih = card["son_tarih"]
@@ -636,6 +677,7 @@ async def claim_card(
         card = await _fetch_card(conn, card_id)
         project_id = str(card["proje_id"])
         await check_project_access(conn, project_id, user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(card, "Kartı geri aldıktan sonra üstlenebilirsiniz.")
 
         ccur = await conn.execute(
             "SELECT id FROM fn_gorev_karti_ustlen(%s::uuid, %s::uuid)",
@@ -749,6 +791,7 @@ async def create_subtask(
     async with get_rls_conn(user.id, user.rol) as conn:
         card = await _fetch_card(conn, card_id)
         await check_project_access(conn, str(card["proje_id"]), user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(card, "Alt görev eklemek için önce kartı arşivden geri alın.")
         cur = await conn.execute(
             """
             INSERT INTO alt_gorev (kart_id, baslik, tamamlandi_mi)
@@ -776,7 +819,7 @@ async def update_subtask(
     async with get_rls_conn(user.id, user.rol) as conn:
         cur = await conn.execute(
             """
-            SELECT ag.id, ag.kart_id, ag.baslik, ag.tamamlandi_mi, gk.proje_id
+            SELECT ag.id, ag.kart_id, ag.baslik, ag.tamamlandi_mi, gk.proje_id, gk.arsivlendi_mi
             FROM alt_gorev ag
             JOIN gorev_karti gk ON gk.id = ag.kart_id
             WHERE ag.id = %s::uuid
@@ -793,6 +836,7 @@ async def update_subtask(
                 code="SUBTASK_NOT_FOUND",
             )
         await check_project_access(conn, str(existing["proje_id"]), user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(existing)
 
         new_baslik = body.baslik.strip() if body.baslik is not None else existing["baslik"]
         if not new_baslik or len(new_baslik) > 200:
@@ -832,7 +876,7 @@ async def delete_subtask(
     async with get_rls_conn(user.id, user.rol) as conn:
         cur = await conn.execute(
             """
-            SELECT ag.id, gk.proje_id
+            SELECT ag.id, gk.proje_id, gk.arsivlendi_mi
             FROM alt_gorev ag
             JOIN gorev_karti gk ON gk.id = ag.kart_id
             WHERE ag.id = %s::uuid
@@ -849,6 +893,7 @@ async def delete_subtask(
                 code="SUBTASK_NOT_FOUND",
             )
         await check_project_access(conn, str(existing["proje_id"]), user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(existing)
         await conn.execute("DELETE FROM alt_gorev WHERE id = %s::uuid", (subtask_id,))
     return {"id": subtask_id, "message": "Alt görev silindi."}
 
@@ -872,6 +917,7 @@ async def create_comment(
     async with get_rls_conn(user.id, user.rol) as conn:
         card = await _fetch_card(conn, card_id)
         await check_project_access(conn, str(card["proje_id"]), user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(card, "Yorum yazmak için önce kartı arşivden geri alın.")
         cur = await conn.execute(
             """
             INSERT INTO yorum (kart_id, yazan_id, icerik)
@@ -911,7 +957,7 @@ async def update_comment(
     async with get_rls_conn(user.id, user.rol) as conn:
         cur = await conn.execute(
             """
-            SELECT y.id, y.yazan_id, gk.proje_id
+            SELECT y.id, y.yazan_id, gk.proje_id, gk.arsivlendi_mi
             FROM yorum y
             JOIN gorev_karti gk ON gk.id = y.kart_id
             WHERE y.id = %s::uuid
@@ -928,6 +974,7 @@ async def update_comment(
                 code="COMMENT_NOT_FOUND",
             )
         await check_project_access(conn, str(existing["proje_id"]), user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(existing)
         if str(existing["yazan_id"]) != user.id:
             raise AppError(
                 status_code=403,
@@ -966,7 +1013,7 @@ async def delete_comment(
     async with get_rls_conn(user.id, user.rol) as conn:
         cur = await conn.execute(
             """
-            SELECT y.id, y.yazan_id, gk.proje_id
+            SELECT y.id, y.yazan_id, gk.proje_id, gk.arsivlendi_mi
             FROM yorum y
             JOIN gorev_karti gk ON gk.id = y.kart_id
             WHERE y.id = %s::uuid
@@ -983,6 +1030,7 @@ async def delete_comment(
                 code="COMMENT_NOT_FOUND",
             )
         await check_project_access(conn, str(existing["proje_id"]), user, require_member=True, require_unarchived=True)
+        _ensure_card_unarchived(existing)
         if str(existing["yazan_id"]) != user.id:
             raise AppError(
                 status_code=403,

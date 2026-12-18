@@ -94,20 +94,30 @@ class BoardScreenState extends State<BoardScreen> {
   }
 
   Future<void> _connectWs() async {
-    await _ws.connect(widget.projectId, (evt) {
-      if (!mounted) return;
-      final type = evt['type'] as String?;
-      if (type == 'card_created' ||
-          type == 'card_moved' ||
-          type == 'card_claimed' ||
-          type == 'card_updated' ||
-          type == 'card_archived' ||
-          type == 'card_restored' ||
-          type == 'card_deleted' ||
-          type == 'columns_reordered') {
-        loadBoard(silent: true);
-      }
-    });
+    await _ws.connect(
+      widget.projectId,
+      (evt) {
+        if (!mounted) return;
+        final type = evt['type'] as String?;
+        if (type == 'card_created' ||
+            type == 'card_moved' ||
+            type == 'card_claimed' ||
+            type == 'card_updated' ||
+            type == 'card_archived' ||
+            type == 'card_restored' ||
+            type == 'card_deleted' ||
+            type == 'columns_reordered' ||
+            type == 'project_archived' ||
+            type == 'project_updated') {
+          loadBoard(silent: true);
+        }
+      },
+      onReconnected: () {
+        if (mounted) {
+          loadBoard(silent: true);
+        }
+      },
+    );
   }
 
   Future<void> loadBoard({bool silent = false}) async {

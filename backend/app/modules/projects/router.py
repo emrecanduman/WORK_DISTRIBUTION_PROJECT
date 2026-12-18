@@ -289,6 +289,7 @@ async def archive_project(
             "UPDATE proje SET arsivlendi_mi = TRUE WHERE id = %s::uuid",
             (project_id,),
         )
+    await hub.broadcast(project_id, {"type": "project_archived"})
     return {"id": project_id, "arsivlendi_mi": True, "message": "Proje salt okunur arşive alındı."}
 
 
@@ -385,6 +386,7 @@ async def remove_project_member(
                 action="Proje üyeleri listesini kontrol edin.",
                 code="MEMBER_NOT_FOUND",
             )
+    await hub.broadcast(project_id, {"type": "project_updated"})
     return {
         "id": str(row["id"]),
         "ayrilma_tarihi": row["ayrilma_tarihi"].isoformat(),

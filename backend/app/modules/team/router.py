@@ -10,6 +10,7 @@ from app.db import get_rls_conn
 from app.deps import CurrentUser, require_admin
 from app.errors import AppError
 from app.modules.mailer.service import send_invite_email
+from app.modules.realtime.hub import hub
 from app.security import generate_raw_token, hash_token
 
 router = APIRouter(prefix="/team", tags=["team"])
@@ -86,7 +87,16 @@ async def update_user(
         new_eposta = str(body.eposta).strip().lower() if body.eposta is not None else existing["eposta"]
         new_rol = body.rol if body.rol is not None else existing["rol"]
         new_ad = body.ad_soyad.strip() if body.ad_soyad is not None else existing["ad_soyad"]
+        if not new_ad:
+            raise AppError(
+                status_code=400,
+                message="Ad soyad alanı boş bırakılamaz.",
+                reason="Geçerli bir ad soyad girilmelidir.",
+                action="Ad soyad bilgisini doldurup tekrar deneyin.",
+                code="NAME_REQUIRED",
+            )
         new_tel = body.telefon if body.telefon is not None else existing["telefon"]
+        role_changed = existing["rol"] != new_rol
 
         if existing["rol"] == "Yonetici" and new_rol != "Yonetici":
             ccur = await conn.execute(
@@ -106,13 +116,20 @@ async def update_user(
         ucur = await conn.execute(
             """
             UPDATE kullanici
-            SET eposta = %s, rol = %s, ad_soyad = %s, telefon = %s
+            SET eposta = %s,
+                rol = %s,
+                ad_soyad = %s,
+                telefon = %s,
+                oturum_versiyonu = CASE WHEN %s THEN oturum_versiyonu + 1 ELSE oturum_versiyonu END
             WHERE id = %s::uuid
             RETURNING id, ad_soyad, eposta, telefon, rol, aktif_mi
             """,
-            (new_eposta, new_rol, new_ad, new_tel, user_id),
+            (new_eposta, new_rol, new_ad, new_tel, role_changed, user_id),
         )
         updated = await ucur.fetchone()
+
+    if role_changed:
+        await hub.disconnect_user(user_id, code=4001)
 
     return {
         "id": str(updated["id"]),
@@ -183,6 +200,8 @@ async def deactivate_user(
             """,
             (user_id,),
         )
+
+    await hub.disconnect_user(user_id, code=4003)
 
     return {
         "id": str(user_id),
@@ -313,18 +332,30 @@ async def create_invite(
                 code="INVITE_ALREADY_PENDING",
             )
 
-        sent = await send_invite_email(email_norm, raw_token, admin.ad_soyad)
-        davet_durum = "Bekliyor" if sent else "Gonderilemedi"
-
         ccur = await conn.execute(
             """
             INSERT INTO davet (davet_eden_id, eposta, son_gecerlilik, durum, token_ozeti)
-            VALUES (%s::uuid, %s, %s, %s, %s)
+            VALUES (%s::uuid, %s, %s, 'Bekliyor', %s)
             RETURNING id, eposta, son_gecerlilik, durum, olusturma_tarihi
             """,
-            (admin.id, email_norm, expires_at, davet_durum, token_hash),
+            (admin.id, email_norm, expires_at, token_hash),
         )
         created = await ccur.fetchone()
+
+    # B12: E-posta yalnizca DB kaydi commit edildikten sonra gonderilir
+    sent = await send_invite_email(email_norm, raw_token, admin.ad_soyad)
+    if not sent:
+        async with get_rls_conn(admin.id, admin.rol) as conn:
+            ucur = await conn.execute(
+                """
+                UPDATE davet
+                SET durum = 'Gonderilemedi'
+                WHERE id = %s::uuid
+                RETURNING id, eposta, son_gecerlilik, durum, olusturma_tarihi
+                """,
+                (str(created["id"]),),
+            )
+            created = await ucur.fetchone()
 
     return {
         "id": str(created["id"]),
@@ -352,7 +383,7 @@ async def resend_invite(
 
     async with get_rls_conn(admin.id, admin.rol) as conn:
         cur = await conn.execute(
-            "SELECT id, eposta, durum FROM davet WHERE id = %s::uuid",
+            "SELECT id, eposta, durum FROM davet WHERE id = %s::uuid FOR UPDATE",
             (invite_id,),
         )
         inv = await cur.fetchone()
@@ -373,18 +404,30 @@ async def resend_invite(
                 code="INVITE_NOT_RESENDABLE",
             )
 
-        sent = await send_invite_email(inv["eposta"], raw_token, admin.ad_soyad)
-        new_durum = "Bekliyor" if sent else "Gonderilemedi"
         ucur = await conn.execute(
             """
             UPDATE davet
-            SET durum = %s, token_ozeti = %s, son_gecerlilik = %s
+            SET durum = 'Bekliyor', token_ozeti = %s, son_gecerlilik = %s
             WHERE id = %s::uuid
             RETURNING id, eposta, durum, son_gecerlilik
             """,
-            (new_durum, token_hash, expires_at, invite_id),
+            (token_hash, expires_at, invite_id),
         )
         updated = await ucur.fetchone()
+
+    sent = await send_invite_email(inv["eposta"], raw_token, admin.ad_soyad)
+    if not sent:
+        async with get_rls_conn(admin.id, admin.rol) as conn:
+            ucur = await conn.execute(
+                """
+                UPDATE davet
+                SET durum = 'Gonderilemedi'
+                WHERE id = %s::uuid
+                RETURNING id, eposta, durum, son_gecerlilik
+                """,
+                (invite_id,),
+            )
+            updated = await ucur.fetchone()
 
     return {
         "id": str(updated["id"]),

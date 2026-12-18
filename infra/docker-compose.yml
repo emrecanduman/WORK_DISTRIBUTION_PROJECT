@@ -6,10 +6,10 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-gorevakis}
       POSTGRES_USER: ${POSTGRES_USER:-gorevakis_admin}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gorevakis_admin_dev_2026}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD tanimli olmalidir}
       APP_DB_USER: ${APP_DB_USER:-gorevakis_app}
-      APP_DB_PASSWORD: ${APP_DB_PASSWORD:-gorevakis_app_dev_2026}
-      NOTES_ENC_KEY: ${NOTES_ENC_KEY:-ahsatech_dev_notes_key_2026_32bytes}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?APP_DB_PASSWORD tanimli olmalidir}
+      NOTES_ENC_KEY: ${NOTES_ENC_KEY:?NOTES_ENC_KEY tanimli olmalidir}
       TZ: Europe/Istanbul
     expose:
       - "5432"
@@ -60,9 +60,9 @@ services:
       mailpit:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://${APP_DB_USER:-gorevakis_app}:${APP_DB_PASSWORD:-gorevakis_app_dev_2026}@db:5432/${POSTGRES_DB:-gorevakis}
-      NOTES_ENC_KEY: ${NOTES_ENC_KEY:-ahsatech_dev_notes_key_2026_32bytes}
-      JWT_SECRET: ${JWT_SECRET:-ahsatech_dev_jwt_secret_change_in_production_2026_64chars}
+      DATABASE_URL: postgresql://${APP_DB_USER:-gorevakis_app}:${APP_DB_PASSWORD:?APP_DB_PASSWORD tanimli olmalidir}@db:5432/${POSTGRES_DB:-gorevakis}
+      NOTES_ENC_KEY: ${NOTES_ENC_KEY:?NOTES_ENC_KEY tanimli olmalidir}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET tanimli olmalidir}
       SESSION_IDLE_TIMEOUT_MINUTES: ${SESSION_IDLE_TIMEOUT_MINUTES:-30}
       LOGIN_MAX_ATTEMPTS: ${LOGIN_MAX_ATTEMPTS:-5}
       LOGIN_LOCKOUT_MINUTES: ${LOGIN_LOCKOUT_MINUTES:-15}

@@ -10,6 +10,7 @@ class SearchScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.memberProjectIds,
+    this.archivedProjectIds = const {},
     required this.isAdmin,
     required this.onOpenCard,
     required this.onOpenProject,
@@ -17,6 +18,7 @@ class SearchScreen extends StatefulWidget {
 
   final ApiClient api;
   final Set<String> memberProjectIds;
+  final Set<String> archivedProjectIds;
   final bool isAdmin;
   final ValueChanged<TaskCard> onOpenCard;
   final ValueChanged<String> onOpenProject;
@@ -64,7 +66,9 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   bool _canRestoreCard(TaskCard card) =>
-      card.arsivlendiMi && (widget.isAdmin || widget.memberProjectIds.contains(card.projeId));
+      card.arsivlendiMi &&
+      !widget.archivedProjectIds.contains(card.projeId) &&
+      (widget.isAdmin || widget.memberProjectIds.contains(card.projeId));
 
   @override
   Widget build(BuildContext context) {
@@ -190,8 +194,12 @@ class _SearchScreenState extends State<SearchScreen> {
                                           trailing: _canRestoreCard(c)
                                               ? OutlinedButton(
                                                   onPressed: () async {
-                                                    await widget.api.restoreCard(c.id);
-                                                    await _runSearch();
+                                                    try {
+                                                      await widget.api.restoreCard(c.id);
+                                                      await _runSearch();
+                                                    } on ApiException catch (e) {
+                                                      if (mounted) setState(() => _error = e.message);
+                                                    }
                                                   },
                                                   child: const Text('Geri al'),
                                                 )
