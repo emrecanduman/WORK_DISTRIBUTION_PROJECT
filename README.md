@@ -133,7 +133,7 @@ Linux veya WSL üzerinde, proje kökünde ve Python sanal ortamı etkin durumday
 
 ```bash
 python -m pip install -r backend/requirements.txt pytest httpx 'websockets>=15' postgresql-binaries==16.15.0
-bash run-local.sh
+bash tests/teslim/run-local.sh
 ```
 
 Hesap kilidi için 15 dakikalık süre kayıttan ölçülür. Süre bitimi sadece geçici veritabanında taklit edilir. Genel hız sınırı için aynı oturumla iki uç noktaya 60'ar istek gönderilir. HTTP 429 gözlenmezse sonuç SKIPPED olur. Bu gözlem belirli bir kotanın uygulandığını kanıtlamaz.

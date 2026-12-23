@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Start in the repository root with a Python virtual environment active.
+# Run from any directory with a Python virtual environment active.
 set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 pg=$(python -c 'import postgresql_binaries as p; print(p.bin())')
 tmp=$(mktemp -d)
 export PGHOST=127.0.0.1 PGPORT=55439 PGUSER=gorevakis_admin PGDATABASE=gorevakis
@@ -41,4 +42,4 @@ done
 echo
 kill -0 "$api"
 curl --noproxy '*' -fsS http://127.0.0.1:18000/api/v1/health >/dev/null
-python -m pytest -v -s -rs --tb=short tests/isolated_scenarios.py
+python -m pytest -v -s -rs --tb=short tests/teslim/isolated_scenarios.py

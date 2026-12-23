@@ -1,4 +1,4 @@
-"""Geçici veritabanına bağlı ek senaryolar. bash run-local.sh ile çalıştırın."""
+"""Geçici veritabanına bağlı ek senaryolar. bash tests/teslim/run-local.sh ile çalıştırın."""
 
 import json
 import os
