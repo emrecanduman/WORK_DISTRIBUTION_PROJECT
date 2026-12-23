@@ -7,6 +7,11 @@ Widget _sar(Widget rozet) => MaterialApp(home: Scaffold(body: Center(child: roze
 
 void main() {
   group('OverdueBadge - gecikme bilgisi yalnızca renkle değil metinle de verilir (İOG-10)', () {
+    testWidgets('ilk 24 saatte tam gün yazmaz', (tester) async {
+      await tester.pumpWidget(_sar(const OverdueBadge(days: 0)));
+      expect(find.text('! 1 günden az gecikti'), findsOneWidget);
+    });
+
     testWidgets('2 gün gecikmede "! 2 gün gecikti" yazar', (tester) async {
       await tester.pumpWidget(_sar(const OverdueBadge(days: 2)));
       expect(find.text('! 2 gün gecikti'), findsOneWidget);

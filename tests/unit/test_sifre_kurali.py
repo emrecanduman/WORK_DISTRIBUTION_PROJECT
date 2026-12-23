@@ -17,6 +17,7 @@ def test_gecerli_sifre_kabul_edilir(sifre):
 @pytest.mark.parametrize("sifre", [
     "Abc1234",
     "Abcdefghij",
+    "Abcdefg²",  # Üst simge, ondalık rakam değildir.
     "",
 ])
 def test_zayif_sifre_reddedilir(sifre):

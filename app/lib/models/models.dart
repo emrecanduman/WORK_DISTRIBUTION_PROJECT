@@ -253,15 +253,19 @@ class TaskCard {
   final List<String> izinliGecisler;
   final String? projeBaslik;
 
-  int get overdueDays {
-    if (sonTarih == null || arsivlendiMi || durum == 'Tamamlandi') return 0;
-    final now = DateTime.now();
-    if (!sonTarih!.isBefore(now)) return 0;
-    final diff = now.difference(sonTarih!).inDays;
-    return diff < 1 ? 1 : diff;
+  // Gecikme hemen başlar. Yalnızca tamamlanan 24 saatler gün sayılır.
+  Duration? overdueAt(DateTime now) {
+    final due = sonTarih;
+    if (due == null || arsivlendiMi || durum == 'Tamamlandi' ||
+        !due.isBefore(now)) {
+      return null;
+    }
+    return now.difference(due);
   }
 
-  bool get isOverdue => overdueDays > 0;
+  int get overdueDays => overdueAt(DateTime.now())?.inDays ?? 0;
+
+  bool get isOverdue => overdueAt(DateTime.now()) != null;
 
   factory TaskCard.fromJson(Map<String, dynamic> j) {
     final subtasks = ((j['alt_gorevler'] as List<dynamic>?) ?? const [])

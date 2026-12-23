@@ -39,9 +39,18 @@ void main() {
       expect(kart.overdueDays, 3);
     });
 
-    test('son tarih 2 saat önce geçtiyse gecikme 1 gün sayılır (sınır)', () {
+    test('son tarih 2 saat önce geçtiyse gecikme başlar ama tam gün dolmaz', () {
       final kart = _kart(sonTarih: _simdi.subtract(const Duration(hours: 2)));
-      expect(kart.overdueDays, 1);
+      expect(kart.overdueDays, 0);
+      expect(kart.isOverdue, isTrue);
+    });
+
+    test('tam teslim anı ile 24 saat sınırı ayrılır', () {
+      final due = DateTime.utc(2026, 12, 1, 23);
+      final kart = _kart(sonTarih: due);
+      expect(kart.overdueAt(due), isNull);
+      expect(kart.overdueAt(due.add(const Duration(minutes: 1439)))?.inDays, 0);
+      expect(kart.overdueAt(due.add(const Duration(hours: 24)))?.inDays, 1);
     });
 
     test('Tamamlandı durumundaki kart gecikmiş sayılmaz', () {

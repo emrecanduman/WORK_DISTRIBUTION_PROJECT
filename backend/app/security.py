@@ -27,7 +27,7 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
 
 
 def validate_password_strength(password: str) -> None:
-    if not password or len(password) < 8 or not any(ch.isdigit() for ch in password):
+    if not password or len(password) < 8 or not any(ch.isdecimal() for ch in password):
         raise AppError(
             status_code=400,
             message="Şifre en az 8 karakter uzunluğunda olmalı ve en az 1 rakam içermelidir.",

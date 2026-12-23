@@ -79,7 +79,7 @@ class OverdueBadge extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
       ),
       child: Text(
-        '! $days gün gecikti',
+        days == 0 ? '! 1 günden az gecikti' : '! $days gün gecikti',
         style: const TextStyle(
           color: GorevColors.dangerText,
           fontSize: 12,
